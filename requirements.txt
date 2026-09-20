@@ -1,0 +1,8 @@
+# Pinned to the versions verified end-to-end (fresh-venv install, real synthesis,
+# real playback path, transcription checks) on 2026-09-20. Bump deliberately.
+discord.py==2.7.1
+PyNaCl==1.6.2
+davey==0.1.6
+elevenlabs==2.68.0
+num2words==0.5.14
+python-dotenv==1.2.3

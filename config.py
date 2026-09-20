@@ -1,0 +1,124 @@
+import os
+import sys
+from dataclasses import dataclass
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+MAX_MESSAGE_LENGTH = 500
+
+TTS_MODEL_ID = "eleven_flash_v2_5"
+
+# One voice per gender, both used for every language: Flash v2.5 is multilingual,
+# so the same voice reads English and Hindi. Both verified by real synthesis in
+# both languages, plus verified_languages metadata (voices_read is now enabled).
+# Male picked for lowest measured pitch among Hindi-native, English-verified
+# candidates (median F0 ~79-84 Hz via Praat) over the original Prem (~206 Hz,
+# in the female range despite its "male" label).
+VOICES: dict[str, tuple[str, str]] = {
+    # key: (voice_id, label)
+    "male": ("ypnkIsDASPgHZuanrF0q", "Rudra (Male)"),
+    "female": ("1qEiC6qsybMkmnNdVMbK", "Monika Sogam (Female)"),
+}
+DEFAULT_VOICE = "male"
+
+# A/B tested on romanised Hindi: forcing "hi" beat auto-detect, so the language
+# is always sent explicitly. Hindi is the default because that's what the
+# server mostly types; English speakers pick it via /setvoice.
+LANGUAGES = {"hi": "hi", "en": "en"}
+LANGUAGE_LABELS = {"hi": "Hindi", "en": "English"}
+DEFAULT_LANGUAGE = "hi"
+
+PREFS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
+
+# Measured on the long-message sample: stability 0.5 cut run-to-run duration
+# variance from 1.63s to 0.79s at a cost of ~0.5 LU of expressiveness. Higher
+# values (0.75) went noticeably flat, lower (0.3) were erratic.
+VOICE_STABILITY = 0.5
+VOICE_SIMILARITY = 0.75
+VOICE_STYLE = 0.0
+VOICE_SPEAKER_BOOST = True
+
+# Measured on identical repeated input: without a seed, pitch spread varied
+# 33-55 Hz and duration +/-0.23s between takes; with a fixed seed every take
+# matched to 0.01s / 0.1 Hz (waveform correlation 0.999). Any constant works.
+TTS_SEED = 42
+
+# Alias respellings for Hinglish words Flash v2.5 mispronounces. Flash v2.5
+# only honours alias rules (phoneme/IPA rules need flash_v2 or v3), so these
+# are spellings that were transcribed correctly from real output. Only words
+# with before/after transcript evidence belong here.
+PRONUNCIATION_ALIASES = {
+    "faltu": "faaltoo",   # was read "phal-too"; this gives फालतू in both modes
+    "gaadi": "gaari",     # was read with a dental d; this gives गाड़ी in both modes
+}
+
+# Re-announce the same speaker after this much silence; context is lost by then.
+REANNOUNCE_AFTER_SECONDS = 60
+
+# A live 1006 voice-socket drop was re-established by discord.py in 5s; the old
+# handler killed the queue at 0s and left the bot mute until someone re-ran /join.
+VOICE_RECONNECT_GRACE_SECONDS = 15
+
+# If the API quota runs out mid-chat, post one notice per window, not one per message.
+ERROR_NOTICE_COOLDOWN_SECONDS = 60
+
+def _load_float(name: str, default: str, low: float, high: float) -> float:
+    raw = os.getenv(name, default).strip()
+    try:
+        value = float(raw)
+    except ValueError:
+        print(f"FATAL: {name} must be a number, got {raw!r}.", file=sys.stderr)
+        sys.exit(1)
+    if not low <= value <= high:
+        print(f"FATAL: {name} must be between {low} and {high}, got {value}.", file=sys.stderr)
+        sys.exit(1)
+    return value
+
+
+# Flash v2.5 delivers ~20 chars/sec at speed 1.0 and reads as rushed; the Google
+# TTS bot this replaces ran at ~12-15. 0.8 lands closest. ElevenLabs accepts 0.7-1.2.
+TTS_SPEED = _load_float("ELEVENLABS_SPEED", "0.8", 0.7, 1.2)
+
+# Raw ElevenLabs output measures -17 to -25 LUFS and varies between generations,
+# so each clip is measured and gain-matched to this target before playback.
+TTS_LOUDNESS_LUFS = _load_float("TTS_LOUDNESS_LUFS", "-16", -35.0, -5.0)
+
+# Static gain preserves dynamics; dynamic normalisation flattened long messages
+# (loudness range 6.2 -> 3.4) and amplified near-silent clips into static.
+MAX_GAIN_DB = 15.0
+
+# Emoji-only messages synthesise to roughly -70 LUFS. Anything below this has no
+# speech in it, so it is dropped rather than amplified into audible noise.
+SILENCE_FLOOR_LUFS = -40.0
+
+# Cap pending messages so a paste-bomb can't leave the bot talking for minutes.
+MAX_QUEUED_MESSAGES = 10
+
+
+@dataclass
+class Settings:
+    discord_token: str
+    elevenlabs_api_key: str
+
+
+def load_settings() -> Settings:
+    token = os.getenv("DISCORD_BOT_TOKEN", "").strip()
+    api_key = os.getenv("ELEVENLABS_API_KEY", "").strip()
+
+    missing = []
+    if not token:
+        missing.append("DISCORD_BOT_TOKEN")
+    if not api_key:
+        missing.append("ELEVENLABS_API_KEY")
+
+    if missing:
+        print(
+            f"FATAL: missing required environment variable(s): {', '.join(missing)}. "
+            f"Create a .env file (see .env.example) and set them before starting the bot.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
+
+    return Settings(discord_token=token, elevenlabs_api_key=api_key)
