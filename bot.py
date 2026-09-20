@@ -4,6 +4,7 @@ import logging
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
@@ -551,6 +552,49 @@ def _ensure_opus_loaded():
         sys.exit(1)
 
 
+async def _run_bot():
+    """bot.run() has no hook for SIGTERM, so this reimplements it with one.
+
+    Render sends SIGTERM on every deploy/restart and SIGKILLs after a 30s
+    grace period (default) if the process hasn't exited. Python's default
+    SIGTERM disposition is immediate termination with no cleanup, so without
+    this the process would die mid-playback and never close the voice
+    connection. bot.close() disconnects every voice client gracefully
+    (stops the ffmpeg player, closes the voice socket) before returning.
+    """
+    loop = asyncio.get_running_loop()
+    shutting_down = False
+
+    def request_shutdown(sig_name: str):
+        nonlocal shutting_down
+        if shutting_down:
+            return
+        shutting_down = True
+        logger.info("Received %s, disconnecting voice and shutting down...", sig_name)
+        # bot.close() disconnects voice clients directly, bypassing /leave's own
+        # intentional_disconnect flag. Set it here too so on_voice_state_update
+        # logs this as clean instead of treating it as a dropped connection.
+        for state in guild_states.values():
+            state.intentional_disconnect = True
+        asyncio.create_task(bot.close())
+
+    if sys.platform != "win32":
+        for sig in (signal.SIGTERM, signal.SIGINT):
+            loop.add_signal_handler(sig, request_shutdown, sig.name)
+    else:
+        # os.kill(pid, SIGTERM) on Windows calls TerminateProcess and bypasses
+        # Python signal handlers entirely, so this only ever fires for Ctrl+C
+        # here. The branch above is what actually runs on Render (Linux).
+        signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(request_shutdown, "SIGTERM"))
+        signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(request_shutdown, "SIGINT"))
+
+    async with bot:
+        await bot.start(settings.discord_token)
+
+    if shutting_down:
+        logger.info("Shutdown complete")
+
+
 def main():
     if shutil.which("ffmpeg") is None:
         print(
@@ -565,7 +609,7 @@ def main():
     load_prefs()
 
     try:
-        bot.run(settings.discord_token, log_handler=None)
+        asyncio.run(_run_bot())
     except discord.errors.LoginFailure:
         print("FATAL: DISCORD_BOT_TOKEN is invalid.", file=sys.stderr)
         sys.exit(1)
