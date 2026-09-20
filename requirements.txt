@@ -6,3 +6,4 @@ davey==0.1.6
 elevenlabs==2.68.0
 num2words==0.5.14
 python-dotenv==1.2.3
+redis==6.4.0

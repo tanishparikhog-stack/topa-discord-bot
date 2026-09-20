@@ -31,6 +31,8 @@ LANGUAGE_LABELS = {"hi": "Hindi", "en": "English"}
 DEFAULT_LANGUAGE = "hi"
 
 PREFS_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "prefs.json")
+# Set on Render (internal Key Value URL) so /setvoice survives deploys; unset locally.
+REDIS_URL = os.getenv("REDIS_URL", "").strip() or None
 
 # Measured on the long-message sample: stability 0.5 cut run-to-run duration
 # variance from 1.63s to 0.79s at a cost of ~0.5 LU of expressiveness. Higher
@@ -53,6 +55,12 @@ PRONUNCIATION_ALIASES = {
     "faltu": "faaltoo",   # was read "phal-too"; this gives फालतू in both modes
     "gaadi": "gaari",     # was read with a dental d; this gives गाड़ी in both modes
 }
+
+# Request stitching (previous_request_ids): ElevenLabs' mechanism for keeping
+# consecutive generations in the same prosodic register. API caps at 3 ids and
+# ignores ids older than 2 hours; expire ours a little earlier.
+STITCH_MAX_IDS = 3
+STITCH_MAX_AGE_SECONDS = 100 * 60
 
 # Re-announce the same speaker after this much silence; context is lost by then.
 REANNOUNCE_AFTER_SECONDS = 60

@@ -15,7 +15,6 @@ import discord
 from discord import app_commands
 from discord.ext import commands
 
-import json
 
 from config import (
     DEFAULT_LANGUAGE,
@@ -28,12 +27,14 @@ from config import (
     MAX_QUEUED_MESSAGES,
     PREFS_FILE,
     REANNOUNCE_AFTER_SECONDS,
+    REDIS_URL,
     SILENCE_FLOOR_LUFS,
     TTS_LOUDNESS_LUFS,
     VOICE_RECONNECT_GRACE_SECONDS,
     VOICES,
     load_settings,
 )
+from prefs_store import PrefsStore
 from text_prep import clean_message_text, truncate
 from tts_engine import TTSEngine, TTSError
 
@@ -54,32 +55,20 @@ bot = commands.Bot(command_prefix="!", intents=intents)
 settings = load_settings()
 tts_engine = TTSEngine(settings.elevenlabs_api_key)
 
-# Per-user {"voice": key, "language": key}, set via /setvoice. Persisted so a
-# bot restart doesn't silently reset everyone to the default voice.
+# Per-user {"voice": key, "language": key}, set via /setvoice. Cached here;
+# persisted through PrefsStore (Redis on Render, JSON file locally).
 user_voice_prefs: dict[int, dict[str, str]] = {}
+prefs = PrefsStore(REDIS_URL, PREFS_FILE)
 
 
-def load_prefs():
-    try:
-        with open(PREFS_FILE, encoding="utf-8") as fh:
-            raw = json.load(fh)
-    except FileNotFoundError:
-        return
-    except (OSError, ValueError) as exc:
-        logger.warning("Could not read %s, starting with defaults: %s", PREFS_FILE, exc)
-        return
-    for user_id, pref in raw.items():
+async def load_prefs():
+    loaded = await prefs.load()
+    for user_id, pref in loaded.items():
         if pref.get("voice") in VOICES and pref.get("language") in LANGUAGES:
-            user_voice_prefs[int(user_id)] = pref
-    logger.info("Loaded voice preferences for %d user(s)", len(user_voice_prefs))
-
-
-def save_prefs():
-    try:
-        with open(PREFS_FILE, "w", encoding="utf-8") as fh:
-            json.dump({str(k): v for k, v in user_voice_prefs.items()}, fh, indent=1)
-    except OSError as exc:
-        logger.warning("Could not save %s: %s", PREFS_FILE, exc)
+            user_voice_prefs[user_id] = pref
+    logger.info("Prefs store: %s; loaded voice preferences for %d user(s)", prefs.backend, len(user_voice_prefs))
+    if prefs.backend == "file" and os.getenv("RENDER"):
+        logger.warning("Running on Render without REDIS_URL: /setvoice choices will not survive a restart")
 
 
 def user_voice(user_id: int) -> tuple[str, Optional[str], str]:
@@ -390,8 +379,9 @@ async def setvoice(
     language: Optional[app_commands.Choice[str]] = None,
 ):
     language_key = language.value if language else DEFAULT_LANGUAGE
-    user_voice_prefs[interaction.user.id] = {"voice": voice.value, "language": language_key}
-    save_prefs()
+    pref = {"voice": voice.value, "language": language_key}
+    user_voice_prefs[interaction.user.id] = pref
+    await prefs.save(interaction.user.id, pref, user_voice_prefs)
     await interaction.response.send_message(
         f"Your messages will be read by the **{voice.name}** voice "
         f"({LANGUAGE_LABELS[language_key]}).",
@@ -588,8 +578,12 @@ async def _run_bot():
         signal.signal(signal.SIGTERM, lambda *_: loop.call_soon_threadsafe(request_shutdown, "SIGTERM"))
         signal.signal(signal.SIGINT, lambda *_: loop.call_soon_threadsafe(request_shutdown, "SIGINT"))
 
-    async with bot:
-        await bot.start(settings.discord_token)
+    await load_prefs()
+    try:
+        async with bot:
+            await bot.start(settings.discord_token)
+    finally:
+        await prefs.close()
 
     if shutting_down:
         logger.info("Shutdown complete")
@@ -606,7 +600,6 @@ def main():
     _ensure_opus_loaded()
     tts_engine.validate_credentials()
     tts_engine.load_pronunciation_dictionary()
-    load_prefs()
 
     try:
         asyncio.run(_run_bot())
