@@ -1,7 +1,11 @@
 import asyncio
 import hashlib
 import logging
+import os
+import re
+import subprocess
 import sys
+import tempfile
 import threading
 import time
 from collections import defaultdict, deque
@@ -14,6 +18,7 @@ from elevenlabs.types.voice_settings import VoiceSettings
 
 from config import (
     PRONUNCIATION_ALIASES,
+    SILENCE_FLOOR_LUFS,
     STITCH_MAX_AGE_SECONDS,
     STITCH_MAX_IDS,
     TTS_MODEL_ID,
@@ -34,6 +39,24 @@ _VOICE_SETTINGS = VoiceSettings(
 )
 
 logger = logging.getLogger("tts_bot.tts")
+
+_EBUR128_I = re.compile(r"I:\s*(-?[\d.]+)\s*LUFS")
+
+
+def measure_loudness(path: str) -> Optional[float]:
+    """Integrated loudness (LUFS) of a clip, or None if ffmpeg couldn't measure it."""
+    try:
+        result = subprocess.run(
+            ["ffmpeg", "-v", "info", "-i", path, "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
+            capture_output=True,
+            text=True,
+            timeout=30,
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        logger.warning("Loudness measurement failed: %s", exc)
+        return None
+    matches = _EBUR128_I.findall(result.stderr)
+    return float(matches[-1]) if matches else None
 
 
 class TTSError(Exception):
@@ -110,7 +133,8 @@ class TTSEngine:
             print(f"FATAL: could not validate ELEVENLABS_API_KEY: {exc}", file=sys.stderr)
             sys.exit(1)
 
-    async def synthesize(self, text: str, voice_id: str, language_code: Optional[str]) -> bytes:
+    async def synthesize(self, text: str, voice_id: str, language_code: Optional[str]) -> tuple[bytes, Optional[float]]:
+        """Returns (audio_bytes, integrated_lufs). lufs is None if measurement failed."""
         loop = asyncio.get_running_loop()
         try:
             return await loop.run_in_executor(None, self._synthesize_sync, text, voice_id, language_code)
@@ -123,12 +147,12 @@ class TTSEngine:
         except Exception as exc:
             raise TTSError(str(exc)) from exc
 
-    def _synthesize_sync(self, text: str, voice_id: str, language_code: Optional[str]) -> bytes:
-        key = (voice_id, language_code)
-        extra = {"language_code": language_code} if language_code else {}
-        previous = self._previous_ids(key)
-        if previous:
-            extra["previous_request_ids"] = previous
+    def _request(
+        self, text: str, voice_id: str, extra: dict, previous_ids: Optional[list[str]]
+    ) -> tuple[bytes, Optional[str], Optional[float]]:
+        kw = dict(extra)
+        if previous_ids:
+            kw["previous_request_ids"] = previous_ids
         with self._client.text_to_speech.with_raw_response.convert(
             voice_id=voice_id,
             text=text,
@@ -137,8 +161,49 @@ class TTSEngine:
             voice_settings=_VOICE_SETTINGS,
             seed=TTS_SEED,
             pronunciation_dictionary_locators=[self._dictionary] if self._dictionary else None,
-            **extra,
+            **kw,
         ) as response:
             audio = b"".join(response.data)
-            self._remember(key, response._response.headers.get("request-id"))
-        return audio
+            request_id = response._response.headers.get("request-id")
+        lufs = None
+        if audio:
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+                f.write(audio)
+                tmp_path = f.name
+            try:
+                lufs = measure_loudness(tmp_path)
+            finally:
+                os.remove(tmp_path)
+        return audio, request_id, lufs
+
+    def _synthesize_sync(
+        self, text: str, voice_id: str, language_code: Optional[str]
+    ) -> tuple[bytes, Optional[float]]:
+        key = (voice_id, language_code)
+        extra = {"language_code": language_code} if language_code else {}
+        previous = self._previous_ids(key)
+
+        audio, request_id, lufs = self._request(text, voice_id, extra, previous)
+
+        # A stitched call occasionally comes back near-silent (measured: ~5-50%
+        # of short one-word replies like "haan"/"ok" once a bad id enters the
+        # chain -- see _remember below). Retrying without the stitching context
+        # recovered 100% of these in testing, so treat it as a real attempt.
+        if previous and lufs is not None and lufs < SILENCE_FLOOR_LUFS:
+            logger.warning(
+                "Near-silent generation (%.1f LUFS) for %r with stitching context; retrying without it",
+                lufs, text[:40],
+            )
+            retry_audio, retry_id, retry_lufs = self._request(text, voice_id, extra, None)
+            if retry_lufs is None or lufs is None or retry_lufs > lufs:
+                audio, request_id, lufs = retry_audio, retry_id, retry_lufs
+
+        # Only chain request ids from non-silent generations. Remembering a bad
+        # id let it poison later stitched calls, which is what turned isolated
+        # failures into a cascade in testing (50% -> 80% as the chain filled
+        # with bad ids). A generation that never got measured is chained as
+        # before -- unmeasurable is not evidence it was bad.
+        if lufs is None or lufs >= SILENCE_FLOOR_LUFS:
+            self._remember(key, request_id)
+
+        return audio, lufs

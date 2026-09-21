@@ -21,7 +21,10 @@ _AT = re.compile(r"@(?=\w)")
 # Digits are excluded: "1500000" must never collapse to "15000".
 _REPEATED_CHAR = re.compile(r"([^\d\s])\1{3,}")
 _REPEATED_CHUNK = re.compile(r"((?:[a-z]{2,3}))\1{3,}", re.I)  # hahahaha, lolol
-_REPEATED_WORD = re.compile(r"\b(\w+)(?:\s+\1\b){3,}", re.I)  # ha ha ha ha ha
+# ha ha ha ha ha / no! no! no! no! -- trailing punctuation on each repeat must
+# not let a spammed phrase dodge the cap (found: "no! no! no!" passed through
+# uncollapsed because \s+ never matched right after the "!").
+_REPEATED_WORD = re.compile(r"\b(\w+)\b[!?.,]*(?:\s+\1\b[!?.,]*){3,}", re.I)
 _WHITESPACE = re.compile(r"\s+")
 _ONLY_SYMBOLS = re.compile(r"^[\s?.!,'\")(:;-]*$")
 _LINE_END_PUNCT = re.compile(r"[.!?,;:]$")
@@ -51,8 +54,7 @@ _BIG_INT = re.compile(r"\b\d{4,}\b")
 _MONTHS = ["January", "February", "March", "April", "May", "June", "July",
            "August", "September", "October", "November", "December"]
 
-# Emoji render as near-silence through ElevenLabs, so they are stripped rather
-# than synthesised. Covers the pictographic blocks plus variation selectors/ZWJ.
+# Covers the pictographic blocks plus variation selectors/ZWJ/skin-tone modifiers.
 _EMOJI = re.compile(
     "["
     "\U0001f000-\U0001faff"
@@ -63,6 +65,36 @@ _EMOJI = re.compile(
     "\U0001f1e6-\U0001f1ff"
     "]+|‍"
 )
+
+# What a person would actually say reading these aloud, not the Unicode name
+# ("party popper" is not a word anyone says). (english, hindi) pairs; Hindi
+# side favours common Hinglish chat words over formal/literary translations.
+# Deliberately short reaction words -- exactly the kind of short utterance that
+# needs the near-silence retry protection in TTSEngine, so this is the case
+# most worth testing, not least.
+_EMOJI_WORDS = {
+    "\U0001f602": ("haha", "haha"), "\U0001f923": ("hahaha", "hahaha"),
+    "\U0001f60a": ("smile", "smile"), "\U0001f60d": ("love it", "pasand aaya"),
+    "\U0001f970": ("love it", "pasand aaya"), "\U00002764": ("love", "pyaar"),
+    "\U0001f495": ("love", "pyaar"), "\U0001f622": ("sad", "sad"),
+    "\U0001f62d": ("crying", "ro raha hoon"), "\U0001f621": ("angry", "gussa"),
+    "\U0001f92c": ("angry", "gussa"), "\U0001f631": ("shocked", "shocked"),
+    "\U0001f628": ("scared", "dar gaya"), "\U0001f60e": ("cool", "cool"),
+    "\U0001f525": ("fire", "aag"), "\U0001f4af": ("hundred percent", "hundred percent"),
+    "\U0001f389": ("yay", "yay"), "\U0001f38a": ("yay", "yay"),
+    "\U0001f973": ("party", "party"), "\U0001f44d": ("nice", "badhiya"),
+    "\U0001f44e": ("no", "nahi"), "\U0001f64f": ("please", "please"),
+    "\U0001f440": ("look", "dekho"), "\U0001f914": ("hmm", "hmm"),
+    "\U0001f634": ("sleepy", "neend aa rahi hai"), "\U0001f480": ("dead", "dead"),
+    "\U00002620": ("dead", "dead"), "\U0001f635": ("dead", "dead"),
+    "\U0001f644": ("ugh", "ugh"), "\U0001f937": ("shrug", "pata nahi"),
+    "\U0001f44f": ("clapping", "clapping"), "\U0001f64c": ("yay", "yay"),
+    "\U00002705": ("done", "ho gaya"), "\U0000274c": ("no", "nahi"),
+    "\U00002b50": ("star", "star"), "\U00002728": ("nice", "nice"),
+    "\U0001f60f": ("hehe", "hehe"), "\U0001f61c": ("hehe", "hehe"),
+    "\U0001f605": ("phew", "phew"), "\U0001f62c": ("awkward", "awkward"),
+}
+_UNKNOWN_EMOJI_WORD = {"en": "emoji", "hi": "emoji"}
 
 _ACRONYMS = {
     "brb": "be right back", "btw": "by the way", "imo": "in my opinion",
@@ -187,7 +219,20 @@ def clean_message_text(message: discord.Message, language: str = "en") -> str:
     text = _ROLE_MENTION.sub(role_name, text)
     text = _CHANNEL_MENTION.sub(channel_name, text)
 
-    text = _EMOJI.sub(" ", text)
+    def emoji_word(match: re.Match) -> str:
+        run = match.group(0)
+        # A run can hold several distinct emoji ("😂🔥") or one plus a joiner/
+        # skin-tone modifier ("👍🏽"); resolve each base codepoint we recognise
+        # and speak the ones we don't as a neutral "emoji" rather than silence.
+        words = []
+        for ch in run:
+            if ch in ("‍", "️") or 0x1F3FB <= ord(ch) <= 0x1F3FF:
+                continue  # joiner, variation selector, skin-tone modifier
+            pair = _EMOJI_WORDS.get(ch)
+            words.append(pair[0 if language != "hi" else 1] if pair else _UNKNOWN_EMOJI_WORD[language if language == "hi" else "en"])
+        return " " + " ".join(words) + " " if words else " "
+
+    text = _EMOJI.sub(emoji_word, text)
     text = _MARKDOWN.sub("", text)
     text = _HASHTAG.sub("", text)
     text = _AT.sub(" at ", text)

@@ -2,10 +2,8 @@ import asyncio
 import ctypes.util
 import logging
 import os
-import re
 import shutil
 import signal
-import subprocess
 import sys
 import tempfile
 import time
@@ -77,25 +75,6 @@ def user_voice(user_id: int) -> tuple[str, Optional[str], str]:
     """(voice_id, language_code_or_None, voice_key) for a user."""
     pref = user_voice_prefs.get(user_id, {"voice": DEFAULT_VOICE, "language": DEFAULT_LANGUAGE})
     return VOICES[pref["voice"]][0], LANGUAGES[pref["language"]], pref["voice"]
-
-
-_EBUR128_I = re.compile(r"I:\s*(-?[\d.]+)\s*LUFS")
-
-
-def _measure_loudness(path: str) -> Optional[float]:
-    """Integrated loudness of a clip, or None if ffmpeg couldn't measure it."""
-    try:
-        result = subprocess.run(
-            ["ffmpeg", "-v", "info", "-i", path, "-af", "ebur128=framelog=quiet", "-f", "null", "-"],
-            capture_output=True,
-            text=True,
-            timeout=30,
-        )
-    except (OSError, subprocess.TimeoutExpired) as exc:
-        logger.warning("Loudness measurement failed: %s", exc)
-        return None
-    matches = _EBUR128_I.findall(result.stderr)
-    return float(matches[-1]) if matches else None
 
 
 class GuildAudioState:
@@ -193,7 +172,7 @@ class GuildAudioState:
             return
 
         try:
-            audio_bytes = await tts_engine.synthesize(text, voice_id, language)
+            audio_bytes, integrated = await tts_engine.synthesize(text, voice_id, language)
         except TTSError as exc:
             logger.warning("TTS synthesis failed: %s", exc)
             await self._notify_error(text_channel, f"⚠️ TTS error: could not generate speech ({exc})")
@@ -209,7 +188,6 @@ class GuildAudioState:
                 return
 
             loop = asyncio.get_running_loop()
-            integrated = await loop.run_in_executor(None, _measure_loudness, tmp_path)
             if integrated is not None and integrated < SILENCE_FLOOR_LUFS:
                 logger.info("Skipping silent clip (%.1f LUFS): %r", integrated, text[:40])
                 return
