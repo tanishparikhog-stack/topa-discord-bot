@@ -334,6 +334,62 @@ def test_stitch_chain_logic():
 
 
 # --------------------------------------------------------------------------
+# FAST: tts_engine.py pacing correction (real ffmpeg, synthetic audio -- no
+# ElevenLabs API call needed, so this stays in the fast/no-network tier while
+# still exercising the actual atempo code path, not a mock of it)
+# --------------------------------------------------------------------------
+def test_pacing_correction():
+    from tts_engine import correct_pacing, measure_duration
+    from config import TARGET_CHARS_PER_SECOND
+
+    tmp_dir = tempfile.mkdtemp()
+
+    def make_tone(duration_s, freq=200):
+        p = os.path.join(tmp_dir, f"tone_{duration_s}.mp3")
+        subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                         "-i", f"sine=frequency={freq}:duration={duration_s}",
+                         "-codec:a", "libmp3lame", p], check=True)
+        with open(p, "rb") as f:
+            return f.read()
+
+    text = "x" * 28  # arbitrary 28-char stand-in; only its length matters here
+    target = len(text) / TARGET_CHARS_PER_SECOND
+
+    # Factor 1.25 -- inside the safe range (<=PACING_MAX_FACTOR), so correction applies.
+    long_audio = make_tone(target * 1.25)  # clip longer than target -> should speed up
+    corrected = correct_pacing(long_audio, text)
+    out_path = os.path.join(tmp_dir, "corrected_long.mp3")
+    with open(out_path, "wb") as f:
+        f.write(corrected)
+    new_dur = measure_duration(out_path)
+    check("pacing: an over-long clip is corrected toward target", new_dur is not None and abs(new_dur - target) < 0.05, f"target={target:.2f}s got={new_dur}")
+    check("pacing: correction actually changed the audio", corrected != long_audio)
+
+    # Factor 0.8 -- inside the safe range, so correction applies.
+    short_audio = make_tone(target * 0.8)  # clip shorter than target -> should slow down
+    corrected2 = correct_pacing(short_audio, text)
+    out_path2 = os.path.join(tmp_dir, "corrected_short.mp3")
+    with open(out_path2, "wb") as f:
+        f.write(corrected2)
+    new_dur2 = measure_duration(out_path2)
+    check("pacing: an under-long clip is corrected toward target", new_dur2 is not None and abs(new_dur2 - target) < 0.05, f"target={target:.2f}s got={new_dur2}")
+
+    close_audio = make_tone(target)  # already at target -> should be left alone
+    corrected3 = correct_pacing(close_audio, text)
+    check("pacing: a clip already at target is left untouched (no needless ffmpeg pass)", corrected3 == close_audio)
+
+    corrected4 = correct_pacing(long_audio, "   ")  # blank text -> nothing to divide by
+    check("pacing: blank text skips correction entirely", corrected4 == long_audio)
+
+    # Factor ~3.0 -- mirrors the real "haan"/"ok" bug: forcing this destroyed
+    # short clips (-70 LUFS measured), so factors this extreme must be skipped
+    # rather than corrected. Regression guard for that fix.
+    extreme_audio = make_tone(target * 3.0)
+    corrected5 = correct_pacing(extreme_audio, text)
+    check("pacing: an extreme mismatch skips correction instead of destroying the clip", corrected5 == extreme_audio)
+
+
+# --------------------------------------------------------------------------
 # LIVE: real ElevenLabs API calls. Costs quota. Opt-in only.
 # --------------------------------------------------------------------------
 async def _live_silence_torture():
@@ -432,29 +488,50 @@ async def _live_pronunciation():
 
 async def _live_speed_baseline():
     import bot as B
-    from config import TTS_SPEED, VOICES
+    from config import TARGET_CHARS_PER_SECOND, VOICES
 
     rudra = VOICES["male"][0]
-    line = "bhai aaj game night hai kya, main thoda late aaunga."
-    audio, _ = await B.tts_engine.synthesize(line, rudra, "hi")
-    with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
-        f.write(audio)
-        tmp = f.name
-    try:
-        dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
-                                     "-of", "default=noprint_wrappers=1:nokey=1", tmp],
-                                    capture_output=True, text=True).stdout)
-    finally:
-        os.remove(tmp)
-    cps = len(line) / dur
-    # Known trade-off (see session notes): stitching makes this vary +/-16%
-    # message-to-message depending on preceding context. This is a sanity
-    # band, not a precision check -- it exists to catch a config regression
-    # (e.g. TTS_SPEED accidentally set far outside its intended range), not
-    # to re-litigate the stitching trade-off on every run.
-    band_ok = 8.0 <= cps <= 22.0
-    check("LIVE: reference line paces within a sane band", band_ok, f"speed={TTS_SPEED} -> {cps:.1f} chars/sec ({dur:.2f}s)")
-    print(f"    (informational) chars/sec at TTS_SPEED={TTS_SPEED}: {cps:.1f}")
+    # Earlier live tests in this same run share B.tts_engine and its stitch
+    # chain; leftover ids from them bled into this test's first line and
+    # pushed its correction factor outside the safe range (found via a live
+    # run: an untouched chain made "welcome heet." need a 1.5-1.76x factor,
+    # skipped, landing at 9.0 chars/sec instead of 14.4). Reset so this test
+    # measures the same clean-slate condition it was designed against.
+    B.tts_engine._recent.clear()
+    # Different lengths and different preceding context each time -- this is
+    # exactly the combination that produced +/-16% (33% swing at the extremes)
+    # duration variance before pacing correction was added. Now that every
+    # clip is time-stretched to TARGET_CHARS_PER_SECOND regardless of what
+    # ElevenLabs/stitching produced, chars/sec should stay tight across all
+    # three, not just land in a wide sanity band.
+    lines = [
+        ("welcome heet.", None),
+        ("bhai aaj game night hai kya, main thoda late aaunga.", "acha thik hai"),
+        ("kal party mein aa raha hai kya.", "haan bol"),
+    ]
+    cps_values = []
+    for text, preceding in lines:
+        if preceding:
+            await B.tts_engine.synthesize(preceding, rudra, "hi")
+        audio, _ = await B.tts_engine.synthesize(text, rudra, "hi")
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as f:
+            f.write(audio)
+            tmp = f.name
+        try:
+            dur = float(subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                                         "-of", "default=noprint_wrappers=1:nokey=1", tmp],
+                                        capture_output=True, text=True).stdout)
+        finally:
+            os.remove(tmp)
+        cps_values.append(len(text) / dur)
+
+    mean_cps = sum(cps_values) / len(cps_values)
+    spread = max(cps_values) - min(cps_values)
+    # Loose tolerance (not the tight 0.13 sd measured in development): quota-
+    # conscious 3-sample check, and ffmpeg/API timing can add small noise.
+    check("LIVE: pacing correction keeps chars/sec consistent across different lines/contexts",
+          spread < 1.5, f"target={TARGET_CHARS_PER_SECOND} values={[f'{c:.1f}' for c in cps_values]} spread={spread:.2f}")
+    print(f"    (informational) chars/sec: {[f'{c:.1f}' for c in cps_values]} (target {TARGET_CHARS_PER_SECOND})")
 
 
 def run_live_tier():
@@ -487,6 +564,8 @@ def main():
     test_bot_logic()
     section("FAST: tts_engine.py stitching bookkeeping")
     test_stitch_chain_logic()
+    section("FAST: tts_engine.py pacing correction")
+    test_pacing_correction()
 
     if args.live:
         run_live_tier()

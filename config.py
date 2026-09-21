@@ -104,6 +104,29 @@ SILENCE_FLOOR_LUFS = -40.0
 # Cap pending messages so a paste-bomb can't leave the bot talking for minutes.
 MAX_QUEUED_MESSAGES = 10
 
+# Request stitching (previous_request_ids) buys pitch consistency (measured:
+# across-message F0 sd 10.2 -> 7.0 Hz) but makes duration vary +/-16% (up to
+# 33% swing observed) with unrelated preceding messages, since it also
+# conditions on prior audio's pacing, not just pitch. Tried previous_text (a
+# documented, audio-free alternative) instead: it gave NO pitch benefit
+# (12.0 Hz, worse than no stitching's 10.2) while still leaving real speed
+# variance, so it isn't used. This corrects pacing after the fact instead:
+# every clip is time-stretched (ffmpeg atempo, which preserves pitch) to a
+# fixed chars/sec, so stitching's pitch win is kept without its pacing cost.
+# Verified: duration sd 0.421 -> 0.007s; F0 unchanged (<0.5Hz delta); speech-
+# to-text confidence and transcript unaffected up to a 33% correction factor.
+TARGET_CHARS_PER_SECOND = _load_float("TARGET_CHARS_PER_SECOND", "14.4", 8.0, 22.0)
+
+# Skip the extra ffmpeg pass when a clip is already close enough to target;
+# atempo below ~3% is inaudible anyway.
+PACING_CORRECTION_TOLERANCE = 0.03
+
+# Skip correction entirely when the needed factor is more extreme than this.
+# Real 52-char-sentence swings (0.75-1.33x) measured clean via transcription;
+# short replies ("haan") needing 1.5-3x measured -70 LUFS -- destroyed, not
+# stretched. 1.4 keeps the validated range with a little margin.
+PACING_MAX_FACTOR = 1.4
+
 
 @dataclass
 class Settings:
