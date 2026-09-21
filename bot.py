@@ -30,6 +30,8 @@ from config import (
     REDIS_URL,
     SILENCE_FLOOR_LUFS,
     TTS_LOUDNESS_LUFS,
+    TTS_SEED,
+    TTS_SPEED,
     VOICE_RECONNECT_GRACE_SECONDS,
     VOICES,
     load_settings,
@@ -262,6 +264,12 @@ async def sync_commands_to(guild: discord.Guild):
 @bot.event
 async def on_ready():
     logger.info("Logged in as %s (id=%s)", bot.user, bot.user.id if bot.user else "?")
+    # Env-var tunables (ELEVENLABS_SPEED etc.) are invisible once deployed unless
+    # logged: a dashboard-only change leaves no diff and no commit to check.
+    logger.info(
+        "Config: TTS_SPEED=%s TTS_LOUDNESS_LUFS=%s TTS_SEED=%s prefs_backend=%s",
+        TTS_SPEED, TTS_LOUDNESS_LUFS, TTS_SEED, prefs.backend,
+    )
     try:
         for guild in bot.guilds:
             await sync_commands_to(guild)
