@@ -62,6 +62,16 @@ PRONUNCIATION_ALIASES = {
 STITCH_MAX_IDS = 3
 STITCH_MAX_AGE_SECONDS = 100 * 60
 
+# Turned off for stability on the live bot: stitching bought pitch consistency
+# but cost pacing determinism, and the pacing-correction fix for that had its
+# own real residual (short/awkward-length messages can still land outside
+# PACING_MAX_FACTOR and skip correction -- see the "welcome heet." case in
+# commit dad239c). Neither lever is worth carrying on a live bot. Code for
+# both stays in place, gated by these flags, so either can be revisited later
+# without re-deriving it.
+ENABLE_STITCHING = False
+ENABLE_PACING_CORRECTION = False
+
 # Re-announce the same speaker after this much silence; context is lost by then.
 REANNOUNCE_AFTER_SECONDS = 60
 

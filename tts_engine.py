@@ -17,6 +17,8 @@ from elevenlabs.types import PronunciationDictionaryVersionLocator
 from elevenlabs.types.voice_settings import VoiceSettings
 
 from config import (
+    ENABLE_PACING_CORRECTION,
+    ENABLE_STITCHING,
     PACING_CORRECTION_TOLERANCE,
     PACING_MAX_FACTOR,
     PRONUNCIATION_ALIASES,
@@ -246,8 +248,9 @@ class TTSEngine:
             request_id = response._response.headers.get("request-id")
         # Pacing correction first: atempo shifts measured loudness by ~0.4-0.5dB
         # (measured), so loudness must be read from the audio we actually
-        # return, not the pre-correction clip.
-        if audio:
+        # return, not the pre-correction clip. Disabled by default -- see
+        # ENABLE_PACING_CORRECTION in config.py.
+        if ENABLE_PACING_CORRECTION and audio:
             audio = correct_pacing(audio, text)
         lufs = None
         if audio:
@@ -265,7 +268,9 @@ class TTSEngine:
     ) -> tuple[bytes, Optional[float]]:
         key = (voice_id, language_code)
         extra = {"language_code": language_code} if language_code else {}
-        previous = self._previous_ids(key)
+        # Disabled by default -- see ENABLE_STITCHING in config.py. Chain
+        # bookkeeping below still runs but has no effect when previous is [].
+        previous = self._previous_ids(key) if ENABLE_STITCHING else []
 
         audio, request_id, lufs = self._request(text, voice_id, extra, previous)
 

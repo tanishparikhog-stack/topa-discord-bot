@@ -22,6 +22,8 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
+import types
 
 # Load real .env values (real ElevenLabs key, if present) *before* anything
 # below ever imports bot/tts_engine -- those modules build a real TTSEngine
@@ -299,6 +301,7 @@ def test_bot_logic():
 # FAST: tts_engine.py stitching bookkeeping (mocked network, no API calls)
 # --------------------------------------------------------------------------
 def test_stitch_chain_logic():
+    import tts_engine
     from config import STITCH_MAX_IDS
     from tts_engine import TTSEngine
 
@@ -318,19 +321,27 @@ def test_stitch_chain_logic():
     eng._request = fake_request
     key = ("v", "hi")
 
-    eng._synthesize_sync("hello", "v", "hi")
-    check("stitch chain: normal generation gets remembered", eng._previous_ids(key) == ["id-hello"], f"got {eng._previous_ids(key)}")
+    # This bookkeeping only runs live when ENABLE_STITCHING is on (see
+    # config.py); force it on for this test so the retained code path is
+    # still verified even while disabled by default.
+    original = tts_engine.ENABLE_STITCHING
+    tts_engine.ENABLE_STITCHING = True
+    try:
+        eng._synthesize_sync("hello", "v", "hi")
+        check("stitch chain: normal generation gets remembered", eng._previous_ids(key) == ["id-hello"], f"got {eng._previous_ids(key)}")
 
-    calls.clear()
-    eng._synthesize_sync("bad", "v", "hi")
-    check("stitch chain: a near-silent generation triggers exactly one retry", len(calls) == 2, f"got {len(calls)} calls: {calls}")
-    check("stitch chain: retry is attempted without stitching context", calls[1][1] is None, f"got {calls[1][1]}")
-    check("stitch chain: a generation that's silent even after retry is NOT chained (no poisoning)", eng._previous_ids(key) == ["id-hello"], f"got {eng._previous_ids(key)}")
+        calls.clear()
+        eng._synthesize_sync("bad", "v", "hi")
+        check("stitch chain: a near-silent generation triggers exactly one retry", len(calls) == 2, f"got {len(calls)} calls: {calls}")
+        check("stitch chain: retry is attempted without stitching context", calls[1][1] is None, f"got {calls[1][1]}")
+        check("stitch chain: a generation that's silent even after retry is NOT chained (no poisoning)", eng._previous_ids(key) == ["id-hello"], f"got {eng._previous_ids(key)}")
 
-    # chain caps at STITCH_MAX_IDS
-    for i in range(STITCH_MAX_IDS + 3):
-        eng._synthesize_sync(f"msg{i}", "v", "hi")
-    check(f"stitch chain: caps at STITCH_MAX_IDS ({STITCH_MAX_IDS})", len(eng._previous_ids(key)) == STITCH_MAX_IDS, f"got {len(eng._previous_ids(key))}")
+        # chain caps at STITCH_MAX_IDS
+        for i in range(STITCH_MAX_IDS + 3):
+            eng._synthesize_sync(f"msg{i}", "v", "hi")
+        check(f"stitch chain: caps at STITCH_MAX_IDS ({STITCH_MAX_IDS})", len(eng._previous_ids(key)) == STITCH_MAX_IDS, f"got {len(eng._previous_ids(key))}")
+    finally:
+        tts_engine.ENABLE_STITCHING = original
 
 
 # --------------------------------------------------------------------------
@@ -387,6 +398,83 @@ def test_pacing_correction():
     extreme_audio = make_tone(target * 3.0)
     corrected5 = correct_pacing(extreme_audio, text)
     check("pacing: an extreme mismatch skips correction instead of destroying the clip", corrected5 == extreme_audio)
+
+
+def test_feature_flags_disabled_by_default():
+    """Stitching and pacing correction ship off (config.py); verify the real
+    _request/_synthesize_sync code paths actually honour that, not just that
+    the flags exist -- and that flipping either back on still works, since
+    both are meant to be easy to revisit later, not bit-rotted."""
+    import tts_engine as TE
+    from tts_engine import TTSEngine
+
+    check("feature flag: stitching ships disabled", TE.ENABLE_STITCHING is False)
+    check("feature flag: pacing correction ships disabled", TE.ENABLE_PACING_CORRECTION is False)
+
+    tmp_dir = tempfile.mkdtemp()
+    tone_path = os.path.join(tmp_dir, "tone.mp3")
+    subprocess.run(["ffmpeg", "-y", "-v", "error", "-f", "lavfi",
+                     "-i", "sine=frequency=200:duration=2.0",
+                     "-codec:a", "libmp3lame", tone_path], check=True)
+    with open(tone_path, "rb") as f:
+        tone = f.read()  # 2s clip; "hi" (2 chars) makes any enabled correction obvious
+
+    class FakeResponse:
+        def __init__(self, data):
+            self.data = [data]
+            self._response = types.SimpleNamespace(headers={"request-id": "id-1"})
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *a):
+            return False
+
+    class FakeConvert:
+        def __call__(self, **kw):
+            return FakeResponse(tone)
+
+    eng = TTSEngine.__new__(TTSEngine)
+    eng._client = types.SimpleNamespace(
+        text_to_speech=types.SimpleNamespace(with_raw_response=types.SimpleNamespace(convert=FakeConvert()))
+    )
+    eng._dictionary = None
+
+    pacing_calls = []
+    original_correct_pacing = TE.correct_pacing
+    TE.correct_pacing = lambda audio, text: (pacing_calls.append(text) or original_correct_pacing(audio, text))
+    try:
+        audio, _, _ = eng._request("hi", "v", {}, None)
+        check("feature flag: correct_pacing not called via _request when disabled", pacing_calls == [], f"calls={pacing_calls}")
+        check("feature flag: audio passes through unmodified when pacing correction disabled", audio == tone)
+
+        TE.ENABLE_PACING_CORRECTION = True
+        pacing_calls.clear()
+        eng._request("hi", "v", {}, None)
+        check("feature flag: correct_pacing IS called via _request when re-enabled", pacing_calls == ["hi"], f"calls={pacing_calls}")
+    finally:
+        TE.correct_pacing = original_correct_pacing
+        TE.ENABLE_PACING_CORRECTION = False
+
+    eng._recent = collections.defaultdict(lambda: collections.deque(maxlen=3))
+    eng._recent_lock = threading.Lock()
+    eng._recent[("v", "hi")].append(("leftover-id", time.time()))
+    request_calls = []
+    eng._request = lambda text, voice_id, extra, previous_ids: (request_calls.append(previous_ids) or (b"x", "new-id", -20.0))
+    eng._synthesize_sync("hello", "v", "hi")
+    check("feature flag: previous_request_ids NOT sent via _synthesize_sync when stitching disabled",
+          request_calls == [[]], f"got {request_calls}")
+
+    TE.ENABLE_STITCHING = True
+    try:
+        request_calls.clear()
+        eng._synthesize_sync("hello2", "v", "hi")
+        # Remembering always runs regardless of the flag (only fetching is
+        # gated), so the chain also has "new-id" from the disabled-path call above.
+        check("feature flag: previous_request_ids IS sent via _synthesize_sync when stitching re-enabled",
+              request_calls == [["leftover-id", "new-id"]], f"got {request_calls}")
+    finally:
+        TE.ENABLE_STITCHING = False
 
 
 # --------------------------------------------------------------------------
@@ -488,22 +576,18 @@ async def _live_pronunciation():
 
 async def _live_speed_baseline():
     import bot as B
-    from config import TARGET_CHARS_PER_SECOND, VOICES
+    from config import ENABLE_PACING_CORRECTION, ENABLE_STITCHING, TARGET_CHARS_PER_SECOND, VOICES
 
     rudra = VOICES["male"][0]
     # Earlier live tests in this same run share B.tts_engine and its stitch
-    # chain; leftover ids from them bled into this test's first line and
-    # pushed its correction factor outside the safe range (found via a live
-    # run: an untouched chain made "welcome heet." need a 1.5-1.76x factor,
-    # skipped, landing at 9.0 chars/sec instead of 14.4). Reset so this test
-    # measures the same clean-slate condition it was designed against.
+    # chain; leftover ids from them could bleed into this test's first line.
+    # Harmless with stitching disabled (previous is always []), but reset for
+    # a clean baseline regardless.
     B.tts_engine._recent.clear()
-    # Different lengths and different preceding context each time -- this is
-    # exactly the combination that produced +/-16% (33% swing at the extremes)
-    # duration variance before pacing correction was added. Now that every
-    # clip is time-stretched to TARGET_CHARS_PER_SECOND regardless of what
-    # ElevenLabs/stitching produced, chars/sec should stay tight across all
-    # three, not just land in a wide sanity band.
+    # Different lengths and different preceding context each time -- with
+    # stitching and pacing correction both off (see config.py), this is just
+    # a loose sanity band on natural per-message chars/sec, not a test that
+    # correction recovers determinism.
     lines = [
         ("welcome heet.", None),
         ("bhai aaj game night hai kya, main thoda late aaunga.", "acha thik hai"),
@@ -527,10 +611,17 @@ async def _live_speed_baseline():
 
     mean_cps = sum(cps_values) / len(cps_values)
     spread = max(cps_values) - min(cps_values)
-    # Loose tolerance (not the tight 0.13 sd measured in development): quota-
-    # conscious 3-sample check, and ffmpeg/API timing can add small noise.
-    check("LIVE: pacing correction keeps chars/sec consistent across different lines/contexts",
-          spread < 1.5, f"target={TARGET_CHARS_PER_SECOND} values={[f'{c:.1f}' for c in cps_values]} spread={spread:.2f}")
+    if ENABLE_STITCHING or ENABLE_PACING_CORRECTION:
+        # Loose tolerance (not the tight 0.13 sd measured in development):
+        # quota-conscious 3-sample check, and ffmpeg/API timing can add noise.
+        check("LIVE: pacing correction keeps chars/sec consistent across different lines/contexts",
+              spread < 1.5, f"target={TARGET_CHARS_PER_SECOND} values={[f'{c:.1f}' for c in cps_values]} spread={spread:.2f}")
+    else:
+        # Stitching and pacing correction are both off: there's no
+        # determinism claim to check across different-length/content lines
+        # (natural chars/sec varies by content even without stitching), so
+        # this stays informational -- no threshold to assert without evidence.
+        print(f"    (informational, stitching/correction disabled) spread={spread:.2f}")
     print(f"    (informational) chars/sec: {[f'{c:.1f}' for c in cps_values]} (target {TARGET_CHARS_PER_SECOND})")
 
 
@@ -566,6 +657,8 @@ def main():
     test_stitch_chain_logic()
     section("FAST: tts_engine.py pacing correction")
     test_pacing_correction()
+    section("FAST: stitching/pacing-correction feature flags")
+    test_feature_flags_disabled_by_default()
 
     if args.live:
         run_live_tier()
