@@ -152,7 +152,7 @@ def test_config():
     check("TTS_LOUDNESS_LUFS is a sane target", -30 <= config.TTS_LOUDNESS_LUFS <= -5, f"got {config.TTS_LOUDNESS_LUFS}")
     check("SILENCE_FLOOR_LUFS below the loudness target", config.SILENCE_FLOOR_LUFS < config.TTS_LOUDNESS_LUFS)
     check("VOICES has exactly the two configured voices", set(config.VOICES.keys()) == {"male", "female"}, f"got {list(config.VOICES.keys())}")
-    check("male voice id is Rudra", config.VOICES["male"][0] == "ypnkIsDASPgHZuanrF0q")
+    check("male voice id is Aakash Aryan", config.VOICES["male"][0] == "N2al4jd45e882svx17SU")
     check("female voice id is Monika", config.VOICES["female"][0] == "1qEiC6qsybMkmnNdVMbK")
     check("pronunciation aliases configured", len(config.PRONUNCIATION_ALIASES) > 0, f"got {config.PRONUNCIATION_ALIASES}")
     check("TTS_SEED is a fixed integer", isinstance(config.TTS_SEED, int))

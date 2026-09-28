@@ -12,13 +12,13 @@ TTS_MODEL_ID = "eleven_flash_v2_5"
 
 # One voice per gender, both used for every language: Flash v2.5 is multilingual,
 # so the same voice reads English and Hindi. Both verified by real synthesis in
-# both languages, plus verified_languages metadata (voices_read is now enabled).
-# Male picked for lowest measured pitch among Hindi-native, English-verified
-# candidates (median F0 ~79-84 Hz via Praat) over the original Prem (~206 Hz,
-# in the female range despite its "male" label).
+# both languages (transcribed back word-for-word). Male is Aakash Aryan, a
+# Voice Library voice: Hindi-native and Hindi-verified on Flash v2.5; English
+# isn't in its verified list but transcribed exactly in testing. Keys stay
+# "male"/"female" so saved /setvoice prefs keep resolving across voice swaps.
 VOICES: dict[str, tuple[str, str]] = {
     # key: (voice_id, label)
-    "male": ("ypnkIsDASPgHZuanrF0q", "Rudra (Male)"),
+    "male": ("N2al4jd45e882svx17SU", "Aakash Aryan (Male)"),
     "female": ("1qEiC6qsybMkmnNdVMbK", "Monika Sogam (Female)"),
 }
 DEFAULT_VOICE = "male"
