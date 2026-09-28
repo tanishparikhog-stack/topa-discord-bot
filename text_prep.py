@@ -65,35 +65,61 @@ _EMOJI = re.compile(
     "\U0001f1e6-\U0001f1ff"
     "]+|‍"
 )
+# Emoji separated only by whitespace ("😭 😭 😭") form one run, so repeats can
+# be capped whether or not the sender put spaces between them.
+_EMOJI_RUN = re.compile(rf"(?:{_EMOJI.pattern})(?:\s*(?:{_EMOJI.pattern}))*")
 
-# What a person would actually say reading these aloud, not the Unicode name
-# ("party popper" is not a word anyone says). (english, hindi) pairs; Hindi
-# side favours common Hinglish chat words over formal/literary translations.
-# Deliberately short reaction words -- exactly the kind of short utterance that
-# needs the near-silence retry protection in TTSEngine, so this is the case
-# most worth testing, not least.
+# Official Unicode CLDR names, (english, hindi), copied from the CLDR en/hi
+# annotation tables (verbatim except 💯, below). Matches the reference recording of how the server
+# wants emoji read: 😭 was spoken as its Hindi CLDR name "ज़ोर–ज़ोर से रोता
+# चेहरा", in place of the emoji, once per emoji, with no wrapper words.
 _EMOJI_WORDS = {
-    "\U0001f602": ("haha", "haha"), "\U0001f923": ("hahaha", "hahaha"),
-    "\U0001f60a": ("smile", "smile"), "\U0001f60d": ("love it", "pasand aaya"),
-    "\U0001f970": ("love it", "pasand aaya"), "\U00002764": ("love", "pyaar"),
-    "\U0001f495": ("love", "pyaar"), "\U0001f622": ("sad", "sad"),
-    "\U0001f62d": ("crying", "ro raha hoon"), "\U0001f621": ("angry", "gussa"),
-    "\U0001f92c": ("angry", "gussa"), "\U0001f631": ("shocked", "shocked"),
-    "\U0001f628": ("scared", "dar gaya"), "\U0001f60e": ("cool", "cool"),
-    "\U0001f525": ("fire", "aag"), "\U0001f4af": ("hundred percent", "hundred percent"),
-    "\U0001f389": ("yay", "yay"), "\U0001f38a": ("yay", "yay"),
-    "\U0001f973": ("party", "party"), "\U0001f44d": ("nice", "badhiya"),
-    "\U0001f44e": ("no", "nahi"), "\U0001f64f": ("please", "please"),
-    "\U0001f440": ("look", "dekho"), "\U0001f914": ("hmm", "hmm"),
-    "\U0001f634": ("sleepy", "neend aa rahi hai"), "\U0001f480": ("dead", "dead"),
-    "\U00002620": ("dead", "dead"), "\U0001f635": ("dead", "dead"),
-    "\U0001f644": ("ugh", "ugh"), "\U0001f937": ("shrug", "pata nahi"),
-    "\U0001f44f": ("clapping", "clapping"), "\U0001f64c": ("yay", "yay"),
-    "\U00002705": ("done", "ho gaya"), "\U0000274c": ("no", "nahi"),
-    "\U00002b50": ("star", "star"), "\U00002728": ("nice", "nice"),
-    "\U0001f60f": ("hehe", "hehe"), "\U0001f61c": ("hehe", "hehe"),
-    "\U0001f605": ("phew", "phew"), "\U0001f62c": ("awkward", "awkward"),
+    "\U0001f602": ("face with tears of joy", "खुशी के आँसुओं वाला चेहरा"),
+    "\U0001f923": ("rolling on the floor laughing", "हँसते हँसते लोट-पोट होना"),
+    "\U0001f60a": ("smiling face with smiling eyes", "मुस्काती आँखों वाला मुस्काता चेहरा"),
+    "\U0001f60d": ("smiling face with heart-eyes", "दिल के आकार वाली आँखों वाला मुस्काता चेहरा"),
+    "\U0001f970": ("smiling face with hearts", "प्यार में डूबा चेहरा"),
+    "\U00002764": ("red heart", "लाल दिल"),
+    "\U0001f495": ("two hearts", "दो दिल"),
+    "\U0001f622": ("crying face", "रोता चेहरा"),
+    "\U0001f62d": ("loudly crying face", "ज़ोर–ज़ोर से रोता चेहरा"),
+    "\U0001f621": ("enraged face", "खीझ में लाल चेहरा"),
+    "\U0001f92c": ("face with symbols on mouth", "मुँह पर निशान वाला चेहरा"),
+    "\U0001f631": ("face screaming in fear", "डर से चिल्लाता चेहरा"),
+    "\U0001f628": ("fearful face", "डरा हुआ चेहरा"),
+    "\U0001f60e": ("smiling face with sunglasses", "धूप के चश्मे के साथ मुस्काता चेहरा"),
+    "\U0001f525": ("fire", "आग"),
+    # CLDR writes "100 अंक"; Aakash read the digits as "सा" (transcribed), the
+    # spoken word सौ comes through as सौ/सॉ on both male voices.
+    "\U0001f4af": ("hundred points", "सौ अंक"),
+    "\U0001f389": ("party popper", "पार्टी पॉपर"),
+    "\U0001f38a": ("confetti ball", "कॉनफ़ेटी बॉल"),
+    "\U0001f973": ("partying face", "उत्सवी चेहरा"),
+    "\U0001f44d": ("thumbs up", "थंब्स अप"),
+    "\U0001f44e": ("thumbs down", "थंब्स डाउन"),
+    "\U0001f64f": ("folded hands", "अभिवादन"),
+    "\U0001f440": ("eyes", "आँखें"),
+    "\U0001f914": ("thinking face", "सोचता हुआ चेहरा"),
+    "\U0001f634": ("sleeping face", "सोया हुआ चेहरा"),
+    "\U0001f480": ("skull", "खोपड़ी"),
+    "\U00002620": ("skull and crossbones", "खतरे या मौत का निशान"),
+    "\U0001f635": ("face with crossed-out eyes", "चक्कर खाता चेहरा"),
+    "\U0001f644": ("face with rolling eyes", "ऊपर देखती आँखों वाला चेहरा"),
+    "\U0001f937": ("person shrugging", "कंधा उचकाता व्यक्ति"),
+    "\U0001f44f": ("clapping hands", "हाथ की ताली का चिह्न"),
+    "\U0001f64c": ("raising hands", "खुश होकर दोनों हाथ उठाना"),
+    "\U00002705": ("check mark button", "सफेद चेक मार्क, सही का चिह्न"),
+    "\U0000274c": ("cross mark", "क्रॉस चिह्न"),
+    "\U00002b50": ("star", "मध्यम सफ़ेद तारा"),
+    "\U00002728": ("sparkles", "चमकदार तारे"),
+    "\U0001f60f": ("smirking face", "बनावटी हँसी वाला चेहरा"),
+    "\U0001f61c": ("winking face with tongue", "आँख मारते हुए और जीभ बाहर निकालता चेहरा"),
+    "\U0001f605": ("grinning face with sweat", "दाँत दिखाता पसीने वाला चेहरा"),
+    "\U0001f62c": ("grimacing face", "मुंह बनाता चेहरा"),
 }
+# Max times the same emoji is spoken in a row. Names are multi-word phrases,
+# so the word-level _REPEATED_WORD cap can't catch them; collapse per emoji.
+_MAX_EMOJI_REPEAT = 3
 _UNKNOWN_EMOJI_WORD = {"en": "emoji", "hi": "emoji"}
 
 _ACRONYMS = {
@@ -225,14 +251,19 @@ def clean_message_text(message: discord.Message, language: str = "en") -> str:
         # skin-tone modifier ("👍🏽"); resolve each base codepoint we recognise
         # and speak the ones we don't as a neutral "emoji" rather than silence.
         words = []
+        prev, streak = None, 0
         for ch in run:
-            if ch in ("‍", "️") or 0x1F3FB <= ord(ch) <= 0x1F3FF:
-                continue  # joiner, variation selector, skin-tone modifier
+            if ch.isspace() or ch in ("‍", "️") or 0x1F3FB <= ord(ch) <= 0x1F3FF:
+                continue  # whitespace, joiner, variation selector, skin-tone modifier
+            streak = streak + 1 if ch == prev else 1
+            prev = ch
+            if streak > _MAX_EMOJI_REPEAT:
+                continue
             pair = _EMOJI_WORDS.get(ch)
             words.append(pair[0 if language != "hi" else 1] if pair else _UNKNOWN_EMOJI_WORD[language if language == "hi" else "en"])
         return " " + " ".join(words) + " " if words else " "
 
-    text = _EMOJI.sub(emoji_word, text)
+    text = _EMOJI_RUN.sub(emoji_word, text)
     text = _MARKDOWN.sub("", text)
     text = _HASHTAG.sub("", text)
     text = _AT.sub(" at ", text)

@@ -104,13 +104,15 @@ def test_text_prep():
         ("punctuated repeat still collapses", "no! no! no! no!", "en", lambda o: o.rstrip(".").split().count("no") == 3),
         ("comma-punctuated repeat collapses", "no, no, no, no, stop", "en", lambda o: o.rstrip(".").split().count("no") == 3),
         ("phrase repeat untouched (word-level only)", "the quick the quick the quick the quick fox", "en", lambda o: o.count("quick") == 4),
-        ("mapped emoji speaks (en)", "\U0001f602", "en", lambda o: o.strip(".") == "haha"),
-        ("mapped emoji speaks (hi)", "\U0001f602", "hi", lambda o: o.strip(".") == "haha"),
+        ("mapped emoji speaks CLDR name (en)", "\U0001f602", "en", lambda o: o.strip(".") == "face with tears of joy"),
+        ("mapped emoji speaks CLDR name (hi)", "\U0001f602", "hi", lambda o: o.strip(".") == "खुशी के आँसुओं वाला चेहरा"),
+        ("reference recording: 😭😭 read as Hindi name, twice", "\U0001f62d\U0001f62d", "hi", lambda o: o.strip(".") == "ज़ोर–ज़ोर से रोता चेहरा ज़ोर–ज़ोर से रोता चेहरा"),
         ("different emoji, different word", "\U0001f525", "en", lambda o: o.strip(".") == "fire"),
         ("unmapped emoji falls back, not silent", "\U0001f9d1", "en", lambda o: o.strip(".") == "emoji"),
-        ("repeated identical emoji collapses to 3", "\U0001f602" * 5, "en", lambda o: o.rstrip(".").split().count("haha") == 3),
-        ("mixed distinct emoji all speak", "\U0001f602\U0001f525", "en", lambda o: "haha" in o and "fire" in o),
-        ("skin-tone modifier resolves to base", "\U0001f44d\U0001f3fd", "en", lambda o: o.strip(".") == "nice"),
+        ("repeated identical emoji collapses to 3", "\U0001f602" * 5, "en", lambda o: o.count("face with tears of joy") == 3),
+        ("space-separated identical emoji collapse to 3", " ".join(["\U0001f62d"] * 5), "hi", lambda o: o.count("रोता चेहरा") == 3),
+        ("mixed distinct emoji all speak", "\U0001f602\U0001f525", "en", lambda o: "face with tears of joy" in o and "fire" in o),
+        ("skin-tone modifier resolves to base", "\U0001f44d\U0001f3fd", "en", lambda o: o.strip(".") == "thumbs up"),
         ("custom discord emoji named, not silent", "nice <:pepe:123456789012345678>", "en", lambda o: "pepe" in o and "<:" not in o),
         ("emoji-only message is NOT empty (must speak)", "\U0001f622\U0001f622", "hi", lambda o: o.strip() != ""),
         ("symbols-only message IS empty (nothing to say)", "???", "en", lambda o: o == ""),
@@ -151,8 +153,9 @@ def test_config():
     check("TTS_SPEED within ElevenLabs' accepted range", 0.7 <= config.TTS_SPEED <= 1.2, f"got {config.TTS_SPEED}")
     check("TTS_LOUDNESS_LUFS is a sane target", -30 <= config.TTS_LOUDNESS_LUFS <= -5, f"got {config.TTS_LOUDNESS_LUFS}")
     check("SILENCE_FLOOR_LUFS below the loudness target", config.SILENCE_FLOOR_LUFS < config.TTS_LOUDNESS_LUFS)
-    check("VOICES has exactly the two configured voices", set(config.VOICES.keys()) == {"male", "female"}, f"got {list(config.VOICES.keys())}")
-    check("male voice id is Aakash Aryan", config.VOICES["male"][0] == "N2al4jd45e882svx17SU")
+    check("VOICES has exactly the three configured voices", set(config.VOICES.keys()) == {"male", "female", "rudra"}, f"got {list(config.VOICES.keys())}")
+    check("male voice id is Aakash Aryan", config.VOICES["male"] == ("N2al4jd45e882svx17SU", "Aakash (Male)"), f"got {config.VOICES['male']}")
+    check("rudra voice id is Rudra", config.VOICES["rudra"] == ("ypnkIsDASPgHZuanrF0q", "Rudra (Male)"), f"got {config.VOICES['rudra']}")
     check("female voice id is Monika", config.VOICES["female"][0] == "1qEiC6qsybMkmnNdVMbK")
     check("pronunciation aliases configured", len(config.PRONUNCIATION_ALIASES) > 0, f"got {config.PRONUNCIATION_ALIASES}")
     check("TTS_SEED is a fixed integer", isinstance(config.TTS_SEED, int))
@@ -504,7 +507,8 @@ async def _live_silence_torture():
     # produced 3/13 false "silent" failures that had nothing to do with the
     # actual bot behavior.
     raw_messages = ["haan", "ok", "thik", "haan", "nahi", "ok", "haan", "thik",
-                     "\U0001f602", "\U0001f622", "\U0001f525", "ok", "haan"]
+                     "\U0001f602", "\U0001f622", "\U0001f525", "ok", "haan",
+                     "\U0001f62d\U0001f62d", "\U0001f4af"]
     silent = 0
     for raw in raw_messages:
         text = clean_message_text(Msg(raw), "hi")

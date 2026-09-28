@@ -16,9 +16,11 @@ TTS_MODEL_ID = "eleven_flash_v2_5"
 # Voice Library voice: Hindi-native and Hindi-verified on Flash v2.5; English
 # isn't in its verified list but transcribed exactly in testing. Keys stay
 # "male"/"female" so saved /setvoice prefs keep resolving across voice swaps.
+# Rudra (the previous male voice) is kept as a third choice for comparison.
 VOICES: dict[str, tuple[str, str]] = {
     # key: (voice_id, label)
-    "male": ("N2al4jd45e882svx17SU", "Aakash Aryan (Male)"),
+    "male": ("N2al4jd45e882svx17SU", "Aakash (Male)"),
+    "rudra": ("ypnkIsDASPgHZuanrF0q", "Rudra (Male)"),
     "female": ("1qEiC6qsybMkmnNdVMbK", "Monika Sogam (Female)"),
 }
 DEFAULT_VOICE = "male"
